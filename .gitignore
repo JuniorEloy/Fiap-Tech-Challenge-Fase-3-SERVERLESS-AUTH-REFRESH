@@ -6,6 +6,25 @@ __pycache__/
 # C extensions
 *.so
 
+# Ambiente virtual e caches Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Empacotamento Lambda e artefatos de build/teste
+build/
+requirements.txt
+report.xml
+coverage.xml
+.coverage
+
+# Terraform
+infra/.terraform/
+infra/*.zip
+infra/*.tfstate*
+infra/tfplan
+
 # Distribution / packaging
 .Python
 build/

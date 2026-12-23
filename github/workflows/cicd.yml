@@ -1,0 +1,100 @@
+name: Lambda Refresh - Terraform CI/CD
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+
+env:
+  AWS_REGION: us-east-1
+  S3_STATE_BUCKET: amzn-s3-terraform-backend-891377298098-us-east-1-an
+
+jobs:
+  test:
+    name: Testes Unitários & Cobertura (Pytest + uv)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@v7
+
+      - name: Configurar Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Instalar uv
+        uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+
+      - name: Instalar dependências (incluindo grupo dev)
+        run: uv sync --frozen
+
+      - name: Executar suíte de testes e gerar relatórios XML
+        run: |
+          uv run pytest --cov=src --cov-report=term-missing --cov-report=xml --junitxml=report.xml
+
+  build-and-deploy:
+    name: Build ZIP (uv) & Terraform Deploy
+    needs: test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@v7
+
+      - name: Configurar Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Instalar uv
+        uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+
+      - name: Empacotar dependências e código da Lambda via uv
+        run: |
+          rm -rf build && mkdir -p build
+          uv export --frozen --no-dev --no-hashes -o requirements.txt
+          uv pip install \
+            --target build \
+            --python-platform x86_64-manylinux_2_28 \
+            --python-version 3.12 \
+            --only-binary :all: \
+            -r requirements.txt
+          cp -r src/* build/
+
+      - name: Configurar credenciais AWS (Learner Lab)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Instalar Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.17.3"
+          terraform_wrapper: false
+
+      - name: Garantir Bucket S3 de State
+        run: |
+          aws s3api head-bucket --bucket ${{ env.S3_STATE_BUCKET }} 2>/dev/null || \
+          aws s3 mb s3://${{ env.S3_STATE_BUCKET }} --region ${{ env.AWS_REGION }}
+
+      - name: Terraform Init, Validate & Plan
+        working-directory: ./infra
+        run: |
+          terraform fmt -check
+          terraform init
+          terraform validate
+          terraform plan -no-color
+
+      - name: Terraform Apply (Merge em main ou staging)
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/staging')
+        working-directory: ./infra
+        run: terraform apply -auto-approve
