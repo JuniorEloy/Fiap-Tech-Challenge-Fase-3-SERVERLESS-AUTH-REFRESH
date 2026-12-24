@@ -13,6 +13,32 @@ data "aws_iam_role" "lab_role" {
   name = "LabRole"
 }
 
+# Leitura de SSM e Secrets Manager em tempo de deploy (fora da VPC, custo $0,00)
+data "aws_ssm_parameter" "db_host" {
+  name = "/${var.project_name}/database/host"
+}
+
+data "aws_ssm_parameter" "db_port" {
+  name = "/${var.project_name}/database/port"
+}
+
+data "aws_ssm_parameter" "db_name" {
+  name = "/${var.project_name}/database/name"
+}
+
+data "aws_ssm_parameter" "db_user" {
+  name = "/${var.project_name}/database/user"
+}
+
+data "aws_ssm_parameter" "jwt_secret_key" {
+  name            = "/${var.project_name}/jwt/secret_key"
+  with_decryption = true
+}
+
+data "aws_secretsmanager_secret_version" "db_password" {
+  secret_id = "${var.project_name}/database/password"
+}
+
 # Security Group da Lambda dentro da VPC (o SG do RDS já libera 5432 para o CIDR da VPC)
 resource "aws_security_group" "lambda_refresh_sg" {
   name        = "${var.project_name}-lambda-refresh-sg"
@@ -54,18 +80,21 @@ resource "aws_lambda_function" "refresh" {
     security_group_ids = [aws_security_group.lambda_refresh_sg.id]
   }
 
-  # Variáveis mínimas: valores sensíveis e de conexão são lidos do SSM e Secrets Manager
+  # Variáveis injetadas no deploy: evita chamadas de rede para SSM/Secrets dentro da VPC sem NAT Gateway
   environment {
     variables = {
-      SSM_DB_PREFIX           = "/${var.project_name}/database"
-      SECRET_DB_PASSWORD_NAME = "${var.project_name}/database/password"
-      SSM_JWT_SECRET_KEY      = "/${var.project_name}/jwt/secret_key"
-      ALGORITHM               = "HS256"
-      JWT_ISSUER              = var.jwt_issuer
-      JWT_AUDIENCE            = var.jwt_audience
-      ACCESS_TOKEN_MINUTES    = "15"
-      REFRESH_TOKEN_HOURS     = "8"
-      GRACE_WINDOW_SECONDS    = "10"
+      DB_HOST              = data.aws_ssm_parameter.db_host.value
+      DB_PORT              = data.aws_ssm_parameter.db_port.value
+      DB_NAME              = data.aws_ssm_parameter.db_name.value
+      DB_USER              = data.aws_ssm_parameter.db_user.value
+      DB_PASSWORD          = data.aws_secretsmanager_secret_version.db_password.secret_string
+      JWT_SECRET_KEY       = data.aws_ssm_parameter.jwt_secret_key.value
+      ALGORITHM            = "HS256"
+      JWT_ISSUER           = var.jwt_issuer
+      JWT_AUDIENCE         = var.jwt_audience
+      ACCESS_TOKEN_MINUTES = "15"
+      REFRESH_TOKEN_HOURS  = "8"
+      GRACE_WINDOW_SECONDS = "10"
     }
   }
 

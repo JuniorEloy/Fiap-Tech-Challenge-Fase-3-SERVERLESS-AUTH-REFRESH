@@ -243,3 +243,30 @@ def test_repository_faz_rollback_quando_falha_rotacao_ou_revogacao():
     with pytest.raises(RuntimeError):
         repo.revogar_todas_sessoes_usuario("user", agora)
     conn_mock.rollback.assert_called_once()
+
+
+def test_config_provider_usa_variaveis_de_ambiente_sem_chamar_aws(monkeypatch):
+    from unittest.mock import MagicMock
+    from config import AppSettings, ConfigProvider
+
+    monkeypatch.setenv("DB_HOST", "rds.interno.local")
+    monkeypatch.setenv("DB_PORT", "5432")
+    monkeypatch.setenv("DB_NAME", "mecanicar")
+    monkeypatch.setenv("DB_USER", "mecanicar_admin")
+    monkeypatch.setenv("DB_PASSWORD", "senha-super-secreta")
+    monkeypatch.setenv("JWT_SECRET_KEY", "jwt-secret-env")
+
+    ssm_mock = MagicMock()
+    secrets_mock = MagicMock()
+    provider = ConfigProvider(AppSettings.from_env(), ssm_client=ssm_mock, secrets_client=secrets_mock)
+
+    cfg = provider.get_config()
+
+    assert cfg.host == "rds.interno.local"
+    assert cfg.port == 5432
+    assert cfg.dbname == "mecanicar"
+    assert cfg.user == "mecanicar_admin"
+    assert cfg.password == "senha-super-secreta"
+    assert cfg.jwt_secret == "jwt-secret-env"
+    ssm_mock.get_parameters.assert_not_called()
+    secrets_mock.get_secret_value.assert_not_called()

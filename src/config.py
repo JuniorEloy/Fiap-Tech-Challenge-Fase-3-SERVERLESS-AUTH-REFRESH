@@ -49,7 +49,7 @@ class RuntimeConfig:
 
 
 class ConfigProvider:
-    """Carrega e mantém em cache parâmetros do SSM Parameter Store e Secrets Manager."""
+    """Carrega e mantém em cache parâmetros de ambiente (injetados no deploy) ou SSM/Secrets Manager."""
 
     def __init__(
         self,
@@ -58,20 +58,41 @@ class ConfigProvider:
         secrets_client: Any | None = None,
     ) -> None:
         self._settings = settings
-        self._ssm = ssm_client or boto3.client(
-            "ssm", region_name=settings.aws_region
-        )
-        self._secrets = secrets_client or boto3.client(
-            "secretsmanager", region_name=settings.aws_region
-        )
+        self._ssm = ssm_client
+        self._secrets = secrets_client
         self._cache: RuntimeConfig | None = None
 
     def get_config(self) -> RuntimeConfig:
         if self._cache is not None:
             return self._cache
 
+        # Caminho principal (custo $0 na VPC): variáveis injetadas pelo Terraform no deploy
+        db_host = os.environ.get("DB_HOST")
+        db_port = os.environ.get("DB_PORT")
+        db_name = os.environ.get("DB_NAME")
+        db_user = os.environ.get("DB_USER")
+        db_password = os.environ.get("DB_PASSWORD")
+        jwt_secret = os.environ.get("JWT_SECRET_KEY")
+
+        if all([db_host, db_port, db_name, db_user, db_password, jwt_secret]):
+            self._cache = RuntimeConfig(
+                host=str(db_host),
+                port=int(str(db_port)),
+                dbname=str(db_name),
+                user=str(db_user),
+                password=str(db_password),
+                jwt_secret=str(jwt_secret),
+            )
+            return self._cache
+
+        # Fallback sob demanda via boto3 (para ambientes com NAT/VPC Endpoints ou testes)
+        ssm = self._ssm or boto3.client("ssm", region_name=self._settings.aws_region)
+        secrets = self._secrets or boto3.client(
+            "secretsmanager", region_name=self._settings.aws_region
+        )
+
         prefix = self._settings.ssm_db_prefix
-        params = self._ssm.get_parameters(
+        params = ssm.get_parameters(
             Names=[
                 f"{prefix}/host",
                 f"{prefix}/port",
@@ -82,7 +103,7 @@ class ConfigProvider:
             WithDecryption=True,
         )
         mapa = {p["Name"]: p["Value"] for p in params["Parameters"]}
-        db_password = self._secrets.get_secret_value(
+        secret_password = secrets.get_secret_value(
             SecretId=self._settings.secret_db_password_name
         )["SecretString"]
 
@@ -91,7 +112,7 @@ class ConfigProvider:
             port=int(mapa[f"{prefix}/port"]),
             dbname=mapa[f"{prefix}/name"],
             user=mapa[f"{prefix}/user"],
-            password=db_password,
+            password=secret_password,
             jwt_secret=mapa[self._settings.ssm_jwt_secret_key],
         )
         return self._cache
